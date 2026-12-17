@@ -1,7 +1,7 @@
 // Netlify scheduled function — Sunday 9:30am Pacific
 // NFL 2026 regular season: Sep 10, 2026 — Jan 4, 2027
 
-const NTFY_TOPIC = process.env.NTFY_TOPIC || "tony-jarvis-2026-abc123";
+const { sendNtfy } = require("../lib/ntfy");
 
 // Pacific date/time parts — DST-safe (Netlify cron runs in UTC)
 function pacificNow(d = new Date()) {
@@ -46,18 +46,5 @@ exports.handler = async (event) => {
   return { statusCode: 200, body: "Sent" };
 };
 
-
-// ntfy via JSON publishing: titles/messages can carry emoji. (Header-based
-// publishing crashed fetch, since HTTP headers can't hold non-Latin characters.)
-const NTFY_PRIORITY = { min: 1, low: 2, default: 3, high: 4, urgent: 5 };
-async function sendNtfy({ title, message, priority = "default", tags = ["bell"], click = "https://sprightly-bublanina-852280.netlify.app" }) {
-  const res = await fetch("https://ntfy.sh/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ topic: NTFY_TOPIC, title, message, priority: NTFY_PRIORITY[priority] || 3, tags, click }),
-  });
-  if (!res.ok) throw new Error(`ntfy ${res.status}: ${await res.text()}`);
-  return res;
-}
 
 exports._test = { pacificNow };

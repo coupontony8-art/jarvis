@@ -110,7 +110,8 @@ function dailyGoalsSnapshot(d){
     claimed:!!d.dailyUnlock?.claims?.[todayStr()], reward:d.dailyUnlock?.title||"" };
 }
 // claimCode: set when saving a code in Settings (the first one saved becomes the app's code)
-async function syncEventsToServer(events, todos, habits, dailyGoals, claimCode) {
+// newTopic: ask the server to switch pushes to a new random ntfy topic
+async function syncEventsToServer(events, todos, habits, dailyGoals, { claimCode, newTopic } = {}) {
   try {
     const today = localDateStr(new Date());
     const cutoff = new Date();
@@ -120,7 +121,7 @@ async function syncEventsToServer(events, todos, habits, dailyGoals, claimCode) 
     const upcoming = (events||[]).filter(e => e.date && e.date >= today && e.date <= cutoffStr);
     // Include all active todos
     const activeTodos = (todos||[]).filter(t => !t.completed);
-    const payload = { events: upcoming, todos: activeTodos, habits: habitsForServer(habits), dailyGoals: dailyGoals || null, ...(claimCode ? { claim: true } : {}) };
+    const payload = { events: upcoming, todos: activeTodos, habits: habitsForServer(habits), dailyGoals: dailyGoals || null, ...(claimCode ? { claim: true } : {}), ...(newTopic ? { newTopic: true } : {}) };
     console.log("Syncing to server:", upcoming.length, "events,", activeTodos.length, "todos");
     const res = await fetch("/.netlify/functions/sync-events", {
       method: "POST",
@@ -2289,7 +2290,7 @@ function PrivateCodeSection({theme,onUnlocked}){
     if(c.length<8){ setMsg("❌ Use at least 8 characters."); return; }
     setBusy(true); setMsg("");
     let d={}; try{ d=JSON.parse(localStorage.getItem(STORAGE_KEY)||"{}"); }catch{}
-    const r=await syncEventsToServer(d.events||[], d.todos||[], d.habits||[], dailyGoalsSnapshot(d), c);
+    const r=await syncEventsToServer(d.events||[], d.todos||[], d.habits||[], dailyGoalsSnapshot(d), {claimCode:c});
     setBusy(false);
     if(!r.ok||!r.locked){ setMsg("❌ "+(r.error||"Couldn't save the code. Try again.")); return; }
     try{ localStorage.setItem(ACCESS_KEY,c); }catch{ setMsg("❌ This browser won't store the code."); return; }
@@ -2306,6 +2307,44 @@ function PrivateCodeSection({theme,onUnlocked}){
         <button onClick={submit} disabled={busy} style={{background:"transparent",border:`1px solid ${theme.border}`,borderRadius:7,padding:"8px 14px",color:theme.text,cursor:"pointer",fontSize:"0.75rem"}}>{busy?"Saving…":"Save code"}</button>
       </div>
       <div role="status" style={{fontSize:"0.68rem",color:theme.muted,marginTop:6,lineHeight:1.4}}>{msg||(saved?"Chat and reminders only work on devices with your code.":"Keeps chat and reminders to your devices. The first code saved becomes the app's code.")}</div>
+    </div>
+  );
+}
+
+// ─── PRIVATE NTFY TOPIC (Settings) ────────────────────────────────────────────
+const NTFY_TOPIC_KEY="jarvis_ntfy_topic";
+function PrivateTopicSection({theme}){
+  const [topic,setTopic]=useState(()=>{ try{ return localStorage.getItem(NTFY_TOPIC_KEY)||""; }catch{ return ""; } });
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState("");
+  const btn={background:"transparent",border:`1px solid ${theme.border}`,borderRadius:7,padding:"8px",color:theme.muted,cursor:"pointer",fontSize:"0.75rem"};
+  const create=async()=>{
+    if(!getAccessCode()){ setMsg("❌ Save a private code below first."); return; }
+    if(!window.confirm("Switch to a new private topic? Notifications stop until you subscribe to it in the ntfy app.")) return;
+    setBusy(true); setMsg("");
+    let d={}; try{ d=JSON.parse(localStorage.getItem(STORAGE_KEY)||"{}"); }catch{}
+    const r=await syncEventsToServer(d.events||[], d.todos||[], d.habits||[], dailyGoalsSnapshot(d), {newTopic:true});
+    setBusy(false);
+    if(!r.ok||!r.topic){ setMsg("❌ "+(r.error||"Couldn't create the topic. Try again.")); return; }
+    try{ localStorage.setItem(NTFY_TOPIC_KEY,r.topic); }catch{}
+    setTopic(r.topic);
+  };
+  const copy=async()=>{
+    try{ await navigator.clipboard.writeText(topic); setMsg("✅ Copied."); }
+    catch{ setMsg("Couldn't copy. Press and hold the topic to select it."); }
+  };
+  return(
+    <div style={{marginTop:8}}>
+      {topic&&(
+        <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:8}}>
+          <code style={{flex:1,minWidth:0,overflowWrap:"anywhere",userSelect:"all",WebkitUserSelect:"all",background:theme.bg,border:`1px solid ${theme.border}`,borderRadius:7,padding:"8px 10px",fontSize:"0.75rem",color:theme.text}}>{topic}</code>
+          <button onClick={copy} style={{...btn,color:theme.text,padding:"8px 14px"}}>Copy</button>
+        </div>
+      )}
+      <button onClick={create} disabled={busy} style={{...btn,width:"100%"}}>{busy?"Creating…":topic?"🔒 Replace private topic":"🔒 Create private topic"}</button>
+      <div role="status" style={{fontSize:"0.68rem",color:theme.muted,marginTop:6,lineHeight:1.4}}>
+        {msg||(topic?"In the ntfy app, tap +, paste this topic and subscribe. Then tap Test ntfy. Keep the topic to yourself.":"Moves your notifications to a random topic only you know.")}
+      </div>
     </div>
   );
 }
@@ -2361,6 +2400,7 @@ function SettingsPanel({settings,theme,onSave,onClose,onUnlocked}){
             🔄 Sync schedule
           </button>
         </div>
+        <PrivateTopicSection theme={theme}/>
       </div>
       <PrivateCodeSection theme={theme} onUnlocked={onUnlocked}/>
       <BackupSection theme={theme}/>

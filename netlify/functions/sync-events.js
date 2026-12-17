@@ -1,6 +1,7 @@
 // Netlify function — receives upcoming events/todos from the app and stores in JSONBin
 
 const { checkAccess, createAccess, rememberAccess, MIN_LENGTH } = require("../lib/access");
+const { createTopic } = require("../lib/ntfy");
 
 const BIN_ID = process.env.JSONBIN_BIN_ID;
 const API_KEY = process.env.JSONBIN_API_KEY;
@@ -37,7 +38,7 @@ exports.handler = async (event) => {
     return { statusCode: 400, body: JSON.stringify({ error: "Invalid JSON" }) };
   }
 
-  const check = await checkAccess(event);
+  const check = await checkAccess(event, { fresh: true });
   if (!check.ok) {
     return { statusCode: check.status, body: JSON.stringify({ error: check.error }) };
   }
@@ -51,8 +52,16 @@ exports.handler = async (event) => {
     access = createAccess(check.code);
   }
 
+  // Private ntfy topic: also carried along on every sync, and only made for a locked app
+  let ntfyTopic = check.record.ntfyTopic;
+  if (payload.newTopic) {
+    if (!access) return { statusCode: 400, body: JSON.stringify({ error: "Save a private code first." }) };
+    ntfyTopic = createTopic();
+  }
+
   const data = {
     ...(access ? { access } : {}),
+    ...(ntfyTopic ? { ntfyTopic } : {}),
     events: payload.events || [],
     todos: payload.todos || [],
     habits: payload.habits || [],
@@ -90,7 +99,7 @@ exports.handler = async (event) => {
     return {
       statusCode: 200,
       headers: { "Access-Control-Allow-Origin": "*" },
-      body: JSON.stringify({ ok: true, locked: !!access, claimed: claiming, events: data.events.length, todos: data.todos.length, habits: data.habits.length }),
+      body: JSON.stringify({ ok: true, locked: !!access, claimed: claiming, ...(payload.newTopic ? { topic: ntfyTopic } : {}), events: data.events.length, todos: data.todos.length, habits: data.habits.length }),
     };
   } catch (e) {
     console.error("Fetch error:", e.message);

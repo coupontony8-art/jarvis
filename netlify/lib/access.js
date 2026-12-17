@@ -20,13 +20,19 @@ const API_KEY = process.env.JSONBIN_API_KEY;
 // Only a lock is cached, never "no lock yet", so a new code takes effect everywhere at once
 let cached = null, cachedAt = 0;
 
-async function readAccess() {
+async function readRecord() {
   const res = await fetch(`https://api.jsonbin.io/v3/b/${BIN_ID}/latest`, { headers: { "X-Master-Key": API_KEY } });
   if (!res.ok) throw new Error(`JSONBin read failed (${res.status})`);
-  const access = (await res.json())?.record?.access;
+  return (await res.json())?.record || {};
+}
+
+// → { access, record }, straight from JSONBin
+async function readAccess() {
+  const record = await readRecord();
+  const access = record.access;
   cached = access?.hash && access.v === ACCESS_VERSION ? access : null;
   cachedAt = Date.now();
-  return cached;
+  return { access: cached, record };
 }
 
 const hashCode = (code, salt) => crypto.scryptSync(code, salt, 32).toString("hex");
@@ -46,15 +52,16 @@ function codeFrom(event) {
   try { return decodeURIComponent(raw).trim().slice(0, 200); } catch { return ""; }
 }
 
-// → { ok:true, access, code } (access is null when no code has been claimed yet)
+// → { ok:true, access, record, code } (access is null when no code has been claimed yet)
 // → { ok:false, status, error }
-async function checkAccess(event) {
+// fresh: always read JSONBin. Needed before writing, so nothing set by another instance is lost.
+async function checkAccess(event, { fresh = false } = {}) {
   const code = codeFrom(event);
   if (!BIN_ID || !API_KEY) return { ok: false, status: 500, error: "JSONBin env vars not set" };
   try {
-    let access = cached || await readAccess();
-    if (access && !matches(access, code) && code && Date.now() - cachedAt > RECHECK_MS) access = await readAccess();
-    if (!access || matches(access, code)) return { ok: true, access, code };
+    let { access, record } = cached && !fresh ? { access: cached } : await readAccess();
+    if (!record && code && !matches(access, code) && Date.now() - cachedAt > RECHECK_MS) ({ access, record } = await readAccess());
+    if (!access || matches(access, code)) return { ok: true, access, record, code };
     return { ok: false, status: 401, error: code ? "That private code doesn't match." : "This device needs the private code. Add it in ⚙ Settings." };
   } catch (e) {
     console.error("Access check failed:", e.message);
@@ -65,4 +72,4 @@ async function checkAccess(event) {
 
 function rememberAccess(access) { cached = access; cachedAt = Date.now(); }
 
-module.exports = { checkAccess, createAccess, rememberAccess, MIN_LENGTH };
+module.exports = { readRecord, checkAccess, createAccess, rememberAccess, MIN_LENGTH };

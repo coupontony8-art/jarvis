@@ -4,9 +4,8 @@
 // Shows today's daily goals (Daily Unlock progress) and tomorrow's timed events,
 // both read from the app's last JSONBin sync.
 
-const NTFY_TOPIC = process.env.NTFY_TOPIC || "tony-jarvis-2026-abc123";
-const BIN_ID = process.env.JSONBIN_BIN_ID;
-const API_KEY = process.env.JSONBIN_API_KEY;
+const { sendNtfy } = require("../lib/ntfy");
+const { readRecord } = require("../lib/access");
 const EVENING_HOUR = 20; // 8pm Pacific
 
 // Pacific date/time parts — DST-safe (Netlify cron runs in UTC)
@@ -33,31 +32,6 @@ function addDays(ymd, n) {
 function formatTime(t) {
   const [h, m] = t.split(":").map(Number);
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
-}
-
-// ntfy via JSON publishing: titles/messages can carry emoji. (Header-based
-// publishing crashed fetch, since HTTP headers can't hold non-Latin characters.)
-const NTFY_PRIORITY = { min: 1, low: 2, default: 3, high: 4, urgent: 5 };
-async function sendNtfy({ title, message, priority = "default", tags = ["bell"], click = "https://sprightly-bublanina-852280.netlify.app" }) {
-  const res = await fetch("https://ntfy.sh/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ topic: NTFY_TOPIC, title, message, priority: NTFY_PRIORITY[priority] || 3, tags, click }),
-  });
-  if (!res.ok) throw new Error(`ntfy ${res.status}: ${await res.text()}`);
-  return res;
-}
-
-// The app's last sync (null if unavailable)
-async function loadSynced() {
-  if (!BIN_ID || !API_KEY) return null;
-  try {
-    const res = await fetch(`https://api.jsonbin.io/v3/b/${BIN_ID}/latest`, { headers: { "X-Master-Key": API_KEY } });
-    return (await res.json())?.record || null;
-  } catch (e) {
-    console.error("JSONBin fetch failed:", e.message);
-    return null;
-  }
 }
 
 function tomorrowsEvents(record, tomorrow) {
@@ -108,13 +82,14 @@ async function eveningReview(now = new Date()) {
   if (pn.hour !== EVENING_HOUR) {
     return { statusCode: 200, body: JSON.stringify({ skipped: "not 8pm Pacific" }) };
   }
-  const record = await loadSynced();
+  // No record means no private topic to send to, so a failed read fails the run
+  const record = await readRecord();
   await sendNtfy({
     title: "⚡ G.R.E.M.L.I.N. — Evening Review",
     message: buildMessage(now, record, pn.date, addDays(pn.date, 1)),
     tags: ["calendar", "bell"],
-  });
-  console.log(`Evening Review sent (synced data ${record ? "loaded" : "unavailable"}).`);
+  }, record);
+  console.log("Evening Review sent.");
   return { statusCode: 200, body: JSON.stringify({ ok: true }) };
 }
 

@@ -3,7 +3,7 @@
 
 const BIN_ID = process.env.JSONBIN_BIN_ID;
 const API_KEY = process.env.JSONBIN_API_KEY;
-const NTFY_TOPIC = process.env.NTFY_TOPIC || "tony-jarvis-2026-abc123";
+const { sendNtfy } = require("../lib/ntfy");
 const SITE_URL = "https://sprightly-bublanina-852280.netlify.app";
 
 function formatTime(t) {
@@ -41,19 +41,6 @@ function habitReminderDue(h, todayStr, nowMins, dow) {
   return since >= 0 && since < 30;
 }
 
-// ntfy via JSON publishing: titles/messages can carry emoji. (Header-based
-// publishing crashed fetch, since HTTP headers can't hold non-Latin characters.)
-const NTFY_PRIORITY = { min: 1, low: 2, default: 3, high: 4, urgent: 5 };
-async function sendNtfy({ title, message, priority = "default", tags = ["bell"], click = "https://sprightly-bublanina-852280.netlify.app" }) {
-  const res = await fetch("https://ntfy.sh/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ topic: NTFY_TOPIC, title, message, priority: NTFY_PRIORITY[priority] || 3, tags, click }),
-  });
-  if (!res.ok) throw new Error(`ntfy ${res.status}: ${await res.text()}`);
-  return res;
-}
-
 exports.handler = async (event) => {
   if (!BIN_ID || !API_KEY) {
     return { statusCode: 500, body: "JSONBin not configured" };
@@ -65,6 +52,7 @@ exports.handler = async (event) => {
     const res = await fetch(`https://api.jsonbin.io/v3/b/${BIN_ID}/latest`, {
       headers: { "X-Master-Key": API_KEY },
     });
+    if (!res.ok) throw new Error(`JSONBin read failed (${res.status})`);
     const json = await res.json();
     data = json.record;
   } catch (e) {
@@ -100,7 +88,7 @@ exports.handler = async (event) => {
   }
 
   // Fire all notifications
-  const results = await Promise.allSettled(notifications.map(n => sendNtfy(n)));
+  const results = await Promise.allSettled(notifications.map(n => sendNtfy(n, data)));
   results.forEach((r, i) => { if (r.status === "rejected") console.error("Push failed:", notifications[i].title, r.reason?.message); });
 
   console.log(`Checked ${events.length} events, ${habits.length} habits. Sent ${results.filter(r => r.status === "fulfilled").length}/${notifications.length} notifications.`);
