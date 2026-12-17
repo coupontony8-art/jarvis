@@ -3417,6 +3417,248 @@ function AssistantChat({data, theme, onAction}){
   );
 }
 
+// ─── WORKOUT TAB ──────────────────────────────────────────────────────────────
+// Two full-body lift days (A/B alternate) plus rehab + cardio days.
+// Log lives in data.workoutLog: { "YYYY-MM-DD": { type, n:{exerciseId:rounds}, w:{exerciseId:lb}, pain, short } }
+const WORKOUT_PLAN=(()=>{
+  const L=(id,n,r,c,m,w=1)=>({id,n,r,c,m:m.split(" "),w});
+  const P=(id,n,c,w=0,m="")=>({id,n,r:"PT's reps",c,m:m?m.split(" "):[],w});
+  const calf=L("calf","Calf raise","12–15","On a step. Pause at the top.","Calves");
+  const pair="Alternate the two. Rest 45 seconds.", fin="All three back to back, then rest.";
+  return {
+    A:{title:"Lift day A",short:"Lift A",len:"About 35 minutes",blocks:[
+      {t:"Pair 1",s:pair,x:[
+        L("squat","Barbell back squat","6–10","Grip as wide as you need. Two light warm-up sets first. Log bar plus plates.","Quads Glutes"),
+        L("row","Neutral-grip cable row","10–12","Palms facing in, elbows close.","Back Lats Biceps")]},
+      {t:"Pair 2",s:pair,x:[
+        L("backext","Back extension","10–12","Hinge at the hips. Stop at a straight line.","Hamstrings Glutes"),
+        L("legext","Leg extension","10–15","Pause at the top, lower slowly. Hands can rest.","Quads")]},
+      {t:"Finisher",s:fin,x:[calf,
+        L("curl","Hammer curl","10–12","Stop if you feel it deep in the shoulder.","Biceps"),
+        L("push","Cable triceps pushdown","10–15","Elbows pinned to your sides.","Triceps")]}]},
+    B:{title:"Lift day B",short:"Lift B",len:"About 35 minutes",blocks:[
+      {t:"Pair 1",s:pair,x:[
+        L("rdlrow","Dumbbell RDL-to-row","8–10","Hinge, row to your ribs, lower, stand. That's one rep.","Hamstrings Glutes Back Lats Biceps"),
+        L("deadbug","Dead bug, legs only","8 each side","Arms point at the ceiling and stay still. Low back stays flat.","Core",0)]},
+      {t:"Pair 2",s:pair,x:[
+        L("split","Split squat","8 each side","Dumbbells at your sides.","Quads Glutes"),
+        L("pallof","Pallof press","10 each side","Press out and resist the twist.","Core")]},
+      {t:"Finisher",s:fin,x:[calf,
+        L("pulldown","Straight-arm cable pulldown","10–12","Start at chest height, not overhead. Pull to your thighs.","Lats"),
+        L("thrust","Barbell hip thrust","8–12","Upper back on a bench, padded bar across your hips. Pause at the top. Log bar plus plates.","Glutes")]}]},
+    R:{title:"Rehab and cardio",short:"Rehab + cardio",len:"About 40 minutes",blocks:[
+      {t:"Cardio",s:"5 minutes before, between and after the rounds. Already running today? That covers it.",x:[
+        {id:"cardio",n:"Bike, incline walk or stair stepper",r:"5 min blocks",c:"Leave the rower and ski machine until PT okays them.",m:[],w:0,rounds:4}]},
+      {t:"Rehab rounds",s:"All seven, then repeat. Light and controlled.",x:[
+        P("pulls","Band scapular pulls",""),
+        P("slides","Wall slides with band",""),
+        P("yraise","Dumbbell Y raise on incline bench","",1,"Shoulders"),
+        P("incpush","Incline push-ups","",0,"Chest Triceps"),
+        P("kbfloor","Kettlebell floor press","",1,"Chest Triceps"),
+        P("side","Side plank with arm extension","Both sides.",0,"Core"),
+        P("bosu","Bosu ball plank circles","Both directions.",0,"Core")]}]},
+    N:{title:"Rest day",short:"Rest",len:"",blocks:[]},
+  };
+})();
+const WORKOUT_WEEK=["L","N","R","L","R","X","R"]; // Sun..Sat — L: next lift (A/B alternate), N: rest, R: rehab, X: optional extra lift
+const WORKOUT_WEEK_LABEL={L:"Lift",N:"Rest",R:"Rehab",X:"Extra"};
+const WORKOUT_PAIN=[
+  {k:"lo", label:"0–2",advice:"Good to go as written."},
+  {k:"mid",label:"3–4",advice:"Do the legs as written. Cut upper-body weights by about a quarter, and skip anything that hurts."},
+  {k:"hi", label:"5+", advice:"Legs or cardio only today. If it's still 5 or more tomorrow, call PT."},
+];
+const WORKOUT_RULES=[
+  "Shoulder pain stays at 2 out of 10 or less while you lift, and is back to normal the next morning.",
+  "Stop and call PT for slipping, painful catching, numbness, or new grip or wrist weakness.",
+  "Skip for now: overhead press, regular bench, dips, pull-ups, upright rows.",
+  "When every round hits the top of the rep range, add 5 lb for legs or 2.5 lb for upper body.",
+  "First two weeks: 2 rounds instead of 3 on lift days.",
+  "Missed a day? Do the short version the next day. Never miss twice.",
+];
+function workoutExercises(type){ return WORKOUT_PLAN[type].blocks.flatMap(b=>b.x); }
+// Weekly sets per muscle: lift = Day A + Day B, rehab = three rehab days (3 rounds each)
+const WORKOUT_MUSCLES=(()=>{
+  const lift={},rehab={};
+  ["A","B"].forEach(t=>workoutExercises(t).forEach(x=>x.m.forEach(m=>{lift[m]=(lift[m]||0)+3;})));
+  workoutExercises("R").forEach(x=>x.m.forEach(m=>{rehab[m]=(rehab[m]||0)+9;}));
+  return ["Quads","Hamstrings","Glutes","Calves","Chest","Back","Lats","Shoulders","Biceps","Triceps","Core"].map(name=>({name,lift:lift[name]||0,rehab:rehab[name]||0}));
+})();
+// A session counts once Pair 1 has two rounds (lift) or every rehab move has one round
+function workoutCounted(type, day){
+  if(!WORKOUT_PLAN[type]||type==="N") return false;
+  const n=day?.n||{};
+  return type==="R" ? WORKOUT_PLAN.R.blocks[1].x.every(x=>n[x.id]>=1) : WORKOUT_PLAN[type].blocks[0].x.every(x=>n[x.id]>=2);
+}
+function workoutNextLift(log, ds){
+  const last=Object.keys(log).filter(k=>k<ds&&(log[k].type==="A"||log[k].type==="B")&&workoutCounted(log[k].type,log[k])).sort().pop();
+  return last&&log[last].type==="A" ? "B" : "A";
+}
+function workoutTypeFor(log, ds){
+  const t=log[ds]?.type;
+  if(WORKOUT_PLAN[t]) return t;
+  const w=WORKOUT_WEEK[new Date(ds+"T12:00:00").getDay()];
+  return w==="L"||w==="X" ? workoutNextLift(log,ds) : w;
+}
+function workoutLastWeight(log, ds, id){
+  const k=Object.keys(log).filter(k=>k<ds&&log[k].w?.[id]).sort().pop();
+  return k ? log[k].w[id] : "";
+}
+
+function WorkoutBar({fraction,color,theme}){
+  const heights=[84,84,68,52,38], on=Math.round(fraction*heights.length), plates=[color,theme.text,color,theme.muted,color];
+  return(
+    <svg viewBox="0 0 600 96" role="img" aria-label={`Barbell, ${on} of ${heights.length} plates loaded`} style={{display:"block",width:"100%",height:"auto",margin:"10px 0 8px"}}>
+      <rect x="10" y="43" width="580" height="10" rx="5" fill="#b9b4a6"/>
+      <rect x="10" y="49" width="580" height="4" rx="2" fill="#7d7868"/>
+      {[-1,1].map(side=>(
+        <g key={side}>
+          <rect x={300+side*120-6} y="30" width="12" height="36" rx="3" fill="#7d7868"/>
+          {heights.map((h,i)=>(
+            <rect key={i} x={300+side*(141+i*26)-11} y={48-h/2} width="22" height={h} rx="5"
+              fill={i<on?plates[i]:theme.panel} stroke={i<on?"none":theme.muted} strokeWidth="2" opacity={i<on?1:0.4} style={{transition:"opacity 0.25s"}}/>
+          ))}
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function WorkoutPanel({log,theme,onEdit}){
+  const [today,setToday]=useState(todayStr());
+  const [sel,setSel]=useState(today);
+  // App left open overnight: roll to the new day when it comes back into view
+  useEffect(()=>{
+    const f=()=>{ const n=todayStr(); if(document.hidden||n===today) return; setSel(s=>s===today?n:s); setToday(n); };
+    document.addEventListener("visibilitychange",f);
+    return ()=>document.removeEventListener("visibilitychange",f);
+  },[today]);
+
+  const day=log[sel]||{}, n=day.n||{}, w=day.w||{}, type=workoutTypeFor(log,sel), plan=WORKOUT_PLAN[type];
+  const colors={A:"#d9826a",B:"#c9a64b",R:theme.accent,N:theme.muted}, color=colors[type];
+  const edit=patch=>onEdit(sel,type,patch);
+
+  const all=workoutExercises(type);
+  const total=all.reduce((a,x)=>a+(x.rounds||3),0), got=all.reduce((a,x)=>a+Math.min(n[x.id]||0,x.rounds||3),0);
+  const msg=type==="N"?"Recovery is part of the plan."
+    :got===total?"Done. Bar's full."
+    :workoutCounted(type,day)?"That counts. Leave now or keep going."
+    :got?`${got} of ${total} rounds done.`
+    :type==="R"?"One full round counts as showing up."
+    :plan.len+". Two rounds of Pair 1 counts as showing up.";
+  const blocks=!day.short?plan.blocks:type==="R"?[plan.blocks[1]]:plan.blocks.slice(0,1);
+  const advice=WORKOUT_PAIN.find(p=>p.k===day.pain)?.advice;
+  const sunday=addDaysStr(sel,-new Date(sel+"T12:00:00").getDay());
+
+  const card={background:theme.panel,border:`1px solid ${theme.border}`,borderRadius:10,padding:14};
+  const chip=(on,c)=>({flex:1,minHeight:44,padding:"6px 8px",borderRadius:8,border:`1.5px solid ${on?c:theme.border}`,background:on?`${c}22`:"transparent",color:on?c:theme.muted,fontWeight:on?700:500,fontSize:"0.82rem",cursor:"pointer"});
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:12,paddingBottom:84}}>
+      <div style={{...card,border:`1.5px solid ${color}66`}}>
+        <div role="group" aria-label="Days this week" style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:3}}>
+          {[0,1,2,3,4,5,6].map(i=>{
+            const ds=addDaysStr(sunday,i), e=log[ds], done=!!e&&workoutCounted(e.type,e), on=ds===sel;
+            const label=done?{A:"Lift A",B:"Lift B",R:"Rehab"}[e.type]:WORKOUT_WEEK_LABEL[WORKOUT_WEEK[i]];
+            return(
+              <button key={ds} onClick={()=>setSel(ds)} aria-pressed={on} aria-current={ds===today?"date":undefined}
+                style={{minHeight:56,padding:"5px 0",borderRadius:8,border:"1.5px solid transparent",background:on?color:"transparent",color:on?"#000":done?theme.text:theme.muted,cursor:"pointer",fontSize:"0.68rem",lineHeight:1.35}}>
+                {ds===today?"Today":DAYS[i]}
+                <span style={{display:"block",fontSize:"1rem",fontWeight:700}}>{parseInt(ds.slice(8))}{done?" ✓":""}</span>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <h2 style={{fontSize:"1.5rem",fontWeight:700,color:theme.text,marginTop:12,lineHeight:1.15}}>{plan.title}</h2>
+        <WorkoutBar fraction={total?got/total:0} color={color} theme={theme}/>
+        <div role="status" style={{fontSize:"0.85rem",fontWeight:600,color:theme.text}}>{msg}</div>
+      </div>
+
+      <div style={card}>
+        <div role="group" aria-label="Session type" style={{display:"flex",gap:6}}>
+          {["A","B","R"].map(t=><button key={t} onClick={()=>edit({type:t})} aria-pressed={t===type} style={chip(t===type,colors[t])}>{WORKOUT_PLAN[t].short}</button>)}
+        </div>
+        <div style={{fontSize:"0.78rem",color:"#a39d8a",margin:"14px 0 6px"}}>Shoulder pain this morning, out of 10</div>
+        <div role="group" aria-label="Shoulder pain this morning, out of 10" style={{display:"flex",gap:6}}>
+          {WORKOUT_PAIN.map(p=><button key={p.k} onClick={()=>edit({pain:day.pain===p.k?null:p.k})} aria-pressed={day.pain===p.k} style={chip(day.pain===p.k,theme.accent)}>{p.label}</button>)}
+        </div>
+        {advice&&<div style={{fontSize:"0.85rem",color:theme.text,marginTop:10,lineHeight:1.45}}>{advice}</div>}
+      </div>
+
+      {type==="N"&&(
+        <div style={card}>
+          <div style={{fontSize:"1rem",fontWeight:700,color:theme.text}}>Nothing due today</div>
+          <div style={{fontSize:"0.82rem",color:theme.muted,marginTop:4}}>Want to move anyway? Pick a session above.</div>
+        </div>
+      )}
+
+      {blocks.map(b=>(
+        <div key={type+b.t} style={card}>
+          <SectionHeader title={b.t} accent={color}/>
+          <div style={{fontSize:"0.8rem",color:theme.muted,marginTop:-4,lineHeight:1.4}}>{b.s}</div>
+          {b.x.map((x,xi)=>{
+            const last=x.w?workoutLastWeight(log,sel,x.id):"";
+            return(
+              <div key={x.id} style={{padding:"12px 0",borderBottom:xi<b.x.length-1?`1px solid ${theme.border}`:"none"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:10}}>
+                  <div style={{fontSize:"1rem",fontWeight:600,color:theme.text,lineHeight:1.25}}>{x.n}</div>
+                  <div style={{fontSize:"0.85rem",fontWeight:600,color,flexShrink:0}}>{x.r}</div>
+                </div>
+                {x.c&&<div style={{fontSize:"0.8rem",color:theme.muted,lineHeight:1.4,marginTop:2}}>{x.c}</div>}
+                <div style={{display:"flex",alignItems:"center",flexWrap:"wrap",gap:"8px 14px",marginTop:8}}>
+                  <div role="group" aria-label={x.n+" rounds"} style={{display:"flex",gap:6}}>
+                    {Array.from({length:x.rounds||3},(_,i)=>i+1).map(r=>{
+                      const on=(n[x.id]||0)>=r;
+                      return <button key={r} onClick={()=>edit({n:{[x.id]:n[x.id]===r?r-1:r}})} aria-pressed={on} aria-label={"Round "+r}
+                        style={{width:44,height:44,borderRadius:"50%",border:`2px solid ${on?color:theme.border}`,background:on?color:theme.bg,color:on?"#000":theme.text,fontSize:"1rem",fontWeight:700,padding:0,cursor:"pointer"}}>{r}</button>;
+                    })}
+                  </div>
+                  {!!x.w&&(
+                    <label style={{display:"flex",alignItems:"center",gap:6,fontSize:"0.8rem",color:theme.muted}}>
+                      <input value={w[x.id]||""} onChange={e=>edit({w:{[x.id]:e.target.value.replace(",",".").replace(/[^\d.]/g,"")}})} inputMode="decimal" maxLength={6} autoComplete="off" aria-label={x.n+" weight in pounds"}
+                        style={{width:66,height:44,textAlign:"center",background:theme.bg,border:`1.5px solid ${theme.border}`,borderRadius:8,color:theme.text,fontSize:"1rem"}}/>
+                      <span>lb{last&&<span style={{display:"block",fontSize:"0.72rem"}}>last {last}</span>}</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+
+      {type!=="N"&&(
+        <button onClick={()=>edit({short:!day.short})} style={{...chip(false),flex:"none",background:theme.panel,color:theme.text}}>
+          {day.short?"Show the full session":type==="R"?"Short on time? One round, no cardio":"Short on time? Just Pair 1"}
+        </button>
+      )}
+
+      <div style={card}>
+        <SectionHeader title="House rules" accent={theme.accent}/>
+        <ul style={{paddingLeft:18,fontSize:"0.85rem",color:theme.text,lineHeight:1.45}}>
+          {WORKOUT_RULES.map(r=><li key={r} style={{marginBottom:7}}>{r}</li>)}
+        </ul>
+      </div>
+
+      <div style={card}>
+        <SectionHeader title="What your week covers" accent={theme.accent}/>
+        <div style={{fontSize:"0.8rem",color:theme.muted,lineHeight:1.45,marginBottom:10}}>Sets per week. Solid bars are Day A plus Day B. Outlined bars are your three rehab days, which are lighter. All your pressing and direct shoulder work happens in rehab. The line marks 4 sets, the weekly minimum for lifting.</div>
+        {WORKOUT_MUSCLES.map(m=>(
+          <div key={m.name} style={{display:"grid",gridTemplateColumns:"84px minmax(0,1fr) 48px",gap:8,alignItems:"center",padding:"3px 0",fontSize:"0.8rem",color:theme.text}}>
+            <span>{m.name}</span>
+            <div style={{height:14,position:"relative",display:"flex"}}>
+              {m.lift>0&&<div style={{width:`${m.lift/24*100}%`,background:theme.accent}}/>}
+              {m.rehab>0&&<div style={{width:`${m.rehab/24*100}%`,border:`1.5px solid ${theme.accent}`}}/>}
+              <div style={{position:"absolute",left:`${4/24*100}%`,top:-3,bottom:-3,width:2,background:theme.text}}/>
+            </div>
+            <span style={{textAlign:"right",fontWeight:600}}>{m.lift}{m.rehab?" + "+m.rehab:""}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function App(){
   const [data,setData]=useState(null);
   const [showSettings,setShowSettings]=useState(false);
@@ -3425,6 +3667,7 @@ function App(){
   const [loading,setLoading]=useState(true);
   const [showMonthlyPrompt,setShowMonthlyPrompt]=useState(false);
   const [goalCelebration,setGoalCelebration]=useState(null); // {type,restaurant}
+  const [tab,setTab]=useState("home"); // "home" | "workout"
 
   useEffect(()=>{
     (async()=>{
@@ -3522,6 +3765,12 @@ function App(){
     update(d=>({...d,settings:{...d.settings,lastMonthlyReview:mk}}));
   };
   const showToast=msg=>setToast(msg);
+  const switchTab=t=>{ setTab(t); window.scrollTo(0,0); };
+  // Workout log: merge one day's change (rounds and weights merge per exercise)
+  const editWorkout=(ds,type,patch)=>update(d=>{
+    const log=d.workoutLog||{}, day=log[ds]||{};
+    return {...d, workoutLog:{...log, [ds]:{...day, type, ...patch, n:{...day.n,...patch.n}, w:{...day.w,...patch.w}}}};
+  });
 
   // Handle actions from the AI assistant
   const handleAssistantAction = useCallback((action) => {
@@ -3626,6 +3875,22 @@ function App(){
         <button onClick={()=>setShowSettings(s=>!s)} style={{background:"none",border:`1.5px solid ${theme.border}`,borderRadius:8,padding:"6px 10px",color:theme.muted,cursor:"pointer",fontSize:"0.78rem",display:"flex",alignItems:"center",gap:5}}>⚙ Settings</button>
       </div>
 
+      {showSettings&&(
+        <div style={{marginBottom:12}}>
+          <SettingsPanel settings={safeD.settings} theme={theme} onSave={s=>{save({...safeD,settings:s});setShowSettings(false);}} onClose={()=>setShowSettings(false)}/>
+        </div>
+      )}
+
+      <div role="group" aria-label="Sections" style={{display:"flex",gap:4,margin:"10px 0 12px",padding:4,background:theme.panel,border:`1px solid ${theme.border}`,borderRadius:10}}>
+        {[["home","🏠 Home"],["workout","🏋️ Workout"]].map(([k,l])=>(
+          <button key={k} onClick={()=>switchTab(k)} aria-pressed={tab===k} style={{flex:1,minHeight:40,border:"none",borderRadius:7,background:tab===k?theme.accent:"transparent",color:tab===k?"#000":theme.muted,fontWeight:700,fontSize:"0.85rem",cursor:"pointer"}}>{l}</button>
+        ))}
+      </div>
+
+      {tab==="workout"&&<WorkoutPanel log={safeD.workoutLog||{}} theme={theme} onEdit={editWorkout}/>}
+
+      {/* Home stays mounted while hidden so the weather, open forms, etc. aren't reset */}
+      <div style={{display:tab==="home"?"block":"none"}}>
       <Clock accent={theme.accent}/>
 
       <div style={{display:"flex",gap:8,marginBottom:12,marginTop:8}}>
@@ -3635,12 +3900,6 @@ function App(){
         <VoiceButton onTranscript={t=>{setInput(t);setTimeout(()=>processInput(t),100);}} accent={theme.accent}/>
         <button onClick={()=>processInput(input)} style={{background:theme.accent,border:"none",borderRadius:8,padding:"9px 14px",color:"#000",fontWeight:700,cursor:"pointer",fontSize:"0.82rem",flexShrink:0}}>Go</button>
       </div>
-
-      {showSettings&&(
-        <div style={{marginBottom:12}}>
-          <SettingsPanel settings={safeD.settings} theme={theme} onSave={s=>{save({...safeD,settings:s});setShowSettings(false);}} onClose={()=>setShowSettings(false)}/>
-        </div>
-      )}
 
       <div style={{display:"flex",flexDirection:"column",gap:12}}>
         <TodaySummary events={safeD.events} todos={safeD.todos} habits={safeD.habits} projects={safeD.projects} theme={theme}/>
@@ -3697,6 +3956,7 @@ function App(){
 
       <div style={{marginTop:12,padding:"8px 12px",background:theme.panel,border:`1px solid ${theme.border}`,borderRadius:8,fontSize:"0.68rem",color:theme.muted,lineHeight:1.7}}>
         <strong style={{color:theme.accent}}>Commands:</strong> "Add note [text]" · "Add todo [task] [priority] [date]" · "Schedule [event] [time] [day]" · "Add habit [name]" · 🎤 mic
+      </div>
       </div>
 
       {toast&&<Toast message={toast} accent={theme.accent} onDismiss={()=>setToast(null)}/>}
