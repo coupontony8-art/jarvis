@@ -2,6 +2,8 @@
 // Called from the app (URL-callable). Must NOT have a schedule: scheduled
 // functions can't be invoked by URL. The 8pm Evening Review lives in evening-checkin.js.
 
+const { checkAccess } = require("../lib/access");
+
 const NTFY_TOPIC = process.env.NTFY_TOPIC || "tony-jarvis-2026-abc123";
 // ntfy via JSON publishing: titles/messages can carry emoji. (Header-based
 // publishing crashed fetch, since HTTP headers can't hold non-Latin characters.)
@@ -31,6 +33,11 @@ exports.handler = async (event) => {
 
   if (event.httpMethod !== "POST") {
     return { statusCode: 405, body: "Method not allowed" };
+  }
+
+  const access = await checkAccess(event);
+  if (!access.ok) {
+    return { statusCode: access.status, body: JSON.stringify({ error: access.error }) };
   }
 
   let body;

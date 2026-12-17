@@ -1,10 +1,17 @@
 // Netlify serverless function — proxies chat requests to Anthropic
 // Your API key lives in Netlify environment variables, never in the browser
 
+const { checkAccess } = require("../lib/access");
+
 exports.handler = async (event) => {
   // Only allow POST
   if (event.httpMethod !== "POST") {
     return { statusCode: 405, body: "Method not allowed" };
+  }
+
+  const access = await checkAccess(event);
+  if (!access.ok) {
+    return { statusCode: access.status, body: JSON.stringify({ error: { message: access.error } }) };
   }
 
   const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;

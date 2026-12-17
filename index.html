@@ -65,6 +65,14 @@ const pwaStorage = {
   }
 };
 
+// ─── PRIVATE CODE ────────────────────────────────────────────────────────────
+// Sent with every server call. Once a code is saved in Settings, the server ignores devices without it.
+const ACCESS_KEY = "jarvis_access_code";
+function getAccessCode(){ try{ return localStorage.getItem(ACCESS_KEY)||""; }catch{ return ""; } }
+function serverHeaders(code=getAccessCode()){
+  return { "Content-Type": "application/json", ...(code ? { "x-gremlin-code": encodeURIComponent(code) } : {}) };
+}
+
 // ─── SERVICE WORKER REGISTRATION ─────────────────────────────────────────────
 // ─── NTFY NOTIFICATION HELPER ────────────────────────────────────────────────
 // Returns {ok, status, topic, error} so callers (like the Settings test) can report what happened
@@ -72,7 +80,7 @@ async function sendNotification(title, message, priority="default", tags=["bell"
   try {
     const res = await fetch("/.netlify/functions/notify", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: serverHeaders(),
       body: JSON.stringify({ title, message, priority, tags }),
     });
     let data = {};
@@ -101,7 +109,8 @@ function dailyGoalsSnapshot(d){
     remaining:st.items.filter(i=>!i.done).map(i=>i.title),
     claimed:!!d.dailyUnlock?.claims?.[todayStr()], reward:d.dailyUnlock?.title||"" };
 }
-async function syncEventsToServer(events, todos, habits, dailyGoals) {
+// claimCode: set when saving a code in Settings (the first one saved becomes the app's code)
+async function syncEventsToServer(events, todos, habits, dailyGoals, claimCode) {
   try {
     const today = localDateStr(new Date());
     const cutoff = new Date();
@@ -111,11 +120,11 @@ async function syncEventsToServer(events, todos, habits, dailyGoals) {
     const upcoming = (events||[]).filter(e => e.date && e.date >= today && e.date <= cutoffStr);
     // Include all active todos
     const activeTodos = (todos||[]).filter(t => !t.completed);
-    const payload = { events: upcoming, todos: activeTodos, habits: habitsForServer(habits), dailyGoals: dailyGoals || null };
+    const payload = { events: upcoming, todos: activeTodos, habits: habitsForServer(habits), dailyGoals: dailyGoals || null, ...(claimCode ? { claim: true } : {}) };
     console.log("Syncing to server:", upcoming.length, "events,", activeTodos.length, "todos");
     const res = await fetch("/.netlify/functions/sync-events", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: serverHeaders(claimCode || getAccessCode()),
       body: JSON.stringify(payload),
     });
     let result = {};
@@ -2269,8 +2278,40 @@ function BackupSection({theme}){
   );
 }
 
+// ─── PRIVATE CODE (Settings) ──────────────────────────────────────────────────
+function PrivateCodeSection({theme,onUnlocked}){
+  const [saved,setSaved]=useState(getAccessCode());
+  const [code,setCode]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState("");
+  const submit=async()=>{
+    const c=code.trim();
+    if(c.length<8){ setMsg("❌ Use at least 8 characters."); return; }
+    setBusy(true); setMsg("");
+    let d={}; try{ d=JSON.parse(localStorage.getItem(STORAGE_KEY)||"{}"); }catch{}
+    const r=await syncEventsToServer(d.events||[], d.todos||[], d.habits||[], dailyGoalsSnapshot(d), c);
+    setBusy(false);
+    if(!r.ok||!r.locked){ setMsg("❌ "+(r.error||"Couldn't save the code. Try again.")); return; }
+    try{ localStorage.setItem(ACCESS_KEY,c); }catch{ setMsg("❌ This browser won't store the code."); return; }
+    setSaved(c); setCode(""); onUnlocked();
+    setMsg(r.claimed?"✅ Locked. Only devices with this code can use chat or change your reminders. Write it down somewhere safe.":"✅ Code accepted. This device is in.");
+  };
+  return(
+    <div style={{marginBottom:12}}>
+      <label htmlFor="private-code" style={{display:"block",fontSize:"0.73rem",color:"#a39d8a",marginBottom:6}}>Private code{saved?" · saved on this device ✓":""}</label>
+      <div style={{display:"flex",gap:8}}>
+        <input id="private-code" value={code} onChange={e=>setCode(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!busy)submit();}}
+          placeholder={saved?"Re-enter code":"8+ characters"} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={100}
+          style={{flex:1,minWidth:0,background:"#13201a",border:"1px solid #2a4434",borderRadius:7,padding:"8px 10px",color:"#e6dcc6",fontSize:"0.85rem",boxSizing:"border-box"}}/>
+        <button onClick={submit} disabled={busy} style={{background:"transparent",border:`1px solid ${theme.border}`,borderRadius:7,padding:"8px 14px",color:theme.text,cursor:"pointer",fontSize:"0.75rem"}}>{busy?"Saving…":"Save code"}</button>
+      </div>
+      <div role="status" style={{fontSize:"0.68rem",color:theme.muted,marginTop:6,lineHeight:1.4}}>{msg||(saved?"Chat and reminders only work on devices with your code.":"Keeps chat and reminders to your devices. The first code saved becomes the app's code.")}</div>
+    </div>
+  );
+}
+
 // ─── SETTINGS PANEL ───────────────────────────────────────────────────────────
-function SettingsPanel({settings,theme,onSave,onClose}){
+function SettingsPanel({settings,theme,onSave,onClose,onUnlocked}){
   const [form,setForm]=useState({...settings});
   return(
     <div style={{background:theme.panel,border:`1px solid ${theme.border}`,borderRadius:10,padding:14}}>
@@ -2321,6 +2362,7 @@ function SettingsPanel({settings,theme,onSave,onClose}){
           </button>
         </div>
       </div>
+      <PrivateCodeSection theme={theme} onUnlocked={onUnlocked}/>
       <BackupSection theme={theme}/>
       <button onClick={()=>onSave(form)} style={{width:"100%",background:theme.accent,border:"none",borderRadius:8,padding:"10px",color:"#000",fontWeight:700,cursor:"pointer",fontSize:"0.9rem"}}>Save Settings</button>
     </div>
@@ -3235,9 +3277,13 @@ function AssistantChat({data, theme, onAction}){
       });
       const response = await fetch("/.netlify/functions/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: serverHeaders(),
         body: bodyStr,
       });
+      if(response.status===401||response.status===503){
+        const j=await response.json().catch(()=>null);
+        throw new Error(j?.error?.message||"This device needs the private code. Add it in ⚙ Settings.");
+      }
       if(!response.ok){
         const errText = await response.text();
         throw new Error("Proxy error " + response.status + ": " + errText.slice(0,200));
@@ -3684,6 +3730,7 @@ function App(){
   const [showMonthlyPrompt,setShowMonthlyPrompt]=useState(false);
   const [goalCelebration,setGoalCelebration]=useState(null); // {type,restaurant}
   const [tab,setTab]=useState("home"); // "home" | "workout"
+  const [needsCode,setNeedsCode]=useState(false); // server is locked and this device lacks the code
 
   useEffect(()=>{
     (async()=>{
@@ -3846,7 +3893,7 @@ function App(){
   // Keep the server's reminder copy current: sync a few seconds after events/todos/habits change
   useEffect(()=>{
     if(!data) return;
-    const t=setTimeout(()=>syncEventsToServer(data.events||[], data.todos||[], data.habits||[], dailyGoalsSnapshot(data)), 4000);
+    const t=setTimeout(()=>syncEventsToServer(data.events||[], data.todos||[], data.habits||[], dailyGoalsSnapshot(data)).then(r=>{ if(r.status===401) setNeedsCode(true); else if(r.ok) setNeedsCode(false); }), 4000);
     return ()=>clearTimeout(t);
   },[data?.events, data?.todos, data?.habits, data?.dailyUnlock]);
 
@@ -3896,8 +3943,11 @@ function App(){
 
       {showSettings&&(
         <div style={{marginBottom:12}}>
-          <SettingsPanel settings={safeD.settings} theme={theme} onSave={s=>{save({...safeD,settings:s});setShowSettings(false);}} onClose={()=>setShowSettings(false)}/>
+          <SettingsPanel settings={safeD.settings} theme={theme} onSave={s=>{save({...safeD,settings:s});setShowSettings(false);}} onClose={()=>setShowSettings(false)} onUnlocked={()=>setNeedsCode(false)}/>
         </div>
+      )}
+      {needsCode&&!showSettings&&(
+        <button onClick={()=>setShowSettings(true)} style={{display:"block",width:"100%",textAlign:"left",marginTop:10,padding:"10px 12px",background:theme.panel,border:`1.5px solid #c9a64b`,borderRadius:8,color:theme.text,fontSize:"0.8rem",lineHeight:1.4,cursor:"pointer"}}>🔑 This device needs your private code for chat and reminders. Tap to enter it.</button>
       )}
 
       <div role="group" aria-label="Sections" style={{display:"flex",gap:4,margin:"10px 0 12px",padding:4,background:theme.panel,border:`1px solid ${theme.border}`,borderRadius:10}}>
