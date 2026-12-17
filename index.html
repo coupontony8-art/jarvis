@@ -3504,6 +3504,22 @@ function workoutLastWeight(log, ds, id){
   return k ? log[k].w[id] : "";
 }
 
+// Merge one day's change into the log, and keep the linked habit in step: a session that
+// starts counting (lift or rehab) checks it off; undoing that session only removes a check
+// this link added (day.habitLinked), never one made by hand.
+const WORKOUT_HABIT="Morning workout";
+function applyWorkoutEdit(d, ds, type, patch){
+  const log=d.workoutLog||{}, prev=log[ds]||{};
+  const day={...prev, type, ...patch, n:{...prev.n,...patch.n}, w:{...prev.w,...patch.w}};
+  const was=workoutCounted(prev.type,prev), now=workoutCounted(day.type,day);
+  let habits=d.habits||[];
+  const habit=habits.find(h=>normTitle(h.title)===normTitle(WORKOUT_HABIT));
+  const setHabit=v=>{ habits=habits.map(h=>h.id===habit.id?{...h,completions:{...h.completions,[ds]:v}}:h); };
+  if(habit&&now&&!was&&ds<=todayStr()&&!habit.completions?.[ds]){ setHabit(true); day.habitLinked=true; }
+  else if(!now&&was&&day.habitLinked){ if(habit) setHabit(false); day.habitLinked=false; }
+  return {...d, habits, workoutLog:{...log,[ds]:day}};
+}
+
 function WorkoutBar({fraction,color,theme}){
   const heights=[84,84,68,52,38], on=Math.round(fraction*heights.length), plates=[color,theme.text,color,theme.muted,color];
   return(
@@ -3767,10 +3783,13 @@ function App(){
   const showToast=msg=>setToast(msg);
   const switchTab=t=>{ setTab(t); window.scrollTo(0,0); };
   // Workout log: merge one day's change (rounds and weights merge per exercise)
-  const editWorkout=(ds,type,patch)=>update(d=>{
-    const log=d.workoutLog||{}, day=log[ds]||{};
-    return {...d, workoutLog:{...log, [ds]:{...day, type, ...patch, n:{...day.n,...patch.n}, w:{...day.w,...patch.w}}}};
-  });
+  const editWorkout=(ds,type,patch)=>{
+    if(!data) return;
+    const isLinked=h=>normTitle(h.title)===normTitle(WORKOUT_HABIT);
+    const next=applyWorkoutEdit(data,ds,type,patch), h=(next.habits||[]).find(isLinked);
+    if(h?.completions?.[ds]&&!(data.habits||[]).find(isLinked)?.completions?.[ds]) showToast(`${WORKOUT_HABIT} checked off. ${pick(QUIPS.habitComplete)}`);
+    update(d=>applyWorkoutEdit(d,ds,type,patch));
+  };
 
   // Handle actions from the AI assistant
   const handleAssistantAction = useCallback((action) => {
